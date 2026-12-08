@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ActivityIndicator, Pressable, SafeAreaView, ScrollView, StyleSheet,
+  ActivityIndicator, Image, Pressable, SafeAreaView, ScrollView, StyleSheet,
   Text, TextInput, View,
 } from "react-native";
 import { StatusBar } from "expo-status-bar";
+import { cockpitStatus } from "./src/cockpit-status";
 import {
   ApiClient, ApiError, isPollableTaskStatus, pollTaskStatus,
   type Deal, type PollSnapshot, type PollingState, type TreasureAnalysisTask,
@@ -67,7 +68,7 @@ function ActionButton({ title, onPress, disabled = false }: {
 }) {
   return (
     <Pressable accessibilityRole="button" disabled={disabled} onPress={onPress}
-      style={({ pressed }) => [styles.button, (pressed || disabled) && styles.buttonMuted]}>
+      accessibilityState={{ disabled }} style={({ pressed }) => [styles.button, (pressed || disabled) && styles.buttonMuted]}>
       <Text style={styles.buttonText}>{title}</Text>
     </Pressable>
   );
@@ -140,6 +141,9 @@ export default function AutopilotDashboard() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [signedIn, setSignedIn] = useState(false);
+  const [tab, setTab] = useState<"overview" | "finds" | "account">("overview");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detailId, setDetailId] = useState<string | null>(null);
   const [deals, setDeals] = useState<Deal[]>([]);
   const [imageUrls, setImageUrls] = useState<Record<string, string>>({});
   const [tasks, setTasks] = useState<Record<string, TreasureAnalysisTask>>({});
@@ -158,6 +162,10 @@ export default function AutopilotDashboard() {
     client?.session.clear();
     setSignedIn(false);
     setDeals([]);
+    setImageUrls({});
+    setSelectedId(null);
+    setDetailId(null);
+    setTab("overview");
     setTasks({});
     setPollStates({});
     setPassword("");
@@ -204,7 +212,7 @@ export default function AutopilotDashboard() {
   }, [client, resetToSignedOut]);
 
   const startAnalysis = useCallback(async (deal: Deal) => {
-    if (!client) return;
+    if (!client || isPollableTaskStatus(tasks[deal.id]?.status ?? "")) return;
     const imageUrl = (imageUrls[deal.id] ?? "").trim();
     if (!/^https:\/\//i.test(imageUrl)) {
       setError("Bitte eine HTTPS-Bildadresse eintragen. Die Bilddomain muss serverseitig freigegeben sein.");
@@ -218,7 +226,7 @@ export default function AutopilotDashboard() {
     } catch (cause) {
       handleError(cause);
     } finally { setBusy(false); }
-  }, [client, imageUrls, handleError]);
+  }, [client, imageUrls, tasks, handleError]);
 
   const retryPolling = useCallback((dealId: string) => {
     const task = tasks[dealId];
@@ -252,6 +260,7 @@ export default function AutopilotDashboard() {
       });
       pollersRef.current.set(task.taskId, handle);
       void handle.promise.then((final) => {
+        if (pollersRef.current.get(task.taskId) !== handle) return;
         pollersRef.current.delete(task.taskId);
         finishedRef.current.add(task.taskId);
         setPollStates((current) => ({ ...current, [dealId]: final.state }));
@@ -266,93 +275,177 @@ export default function AutopilotDashboard() {
 
   useEffect(() => () => stopAllPollers(), [stopAllPollers]);
 
+  const selected = deals.find((deal) => deal.id === selectedId) ?? deals[0];
+  const detail = deals.find((deal) => deal.id === detailId);
+  const active = deals.filter(({ id }) => {
+    const task = tasks[id];
+    return task && isPollableTaskStatus(task.status) && cockpitStatus(task.status, pollStates[id]).tone === "active";
+  }).length;
+  const tabs = [
+    { id: "overview", label: "Übersicht" },
+    { id: "finds", label: "Funde" },
+    { id: "account", label: "Konto" },
+  ] as const;
+  const selectTab = (next: (typeof tabs)[number]["id"]) => {
+    setDetailId(null);
+    if (next === "overview" && !deals.slice(0, 3).some((deal) => deal.id === selectedId)) setSelectedId(null);
+    setTab(next);
+  };
+  const displayPrice = (value: string, currency: string) => {
+    const minor = /^\d+$/.test(value) ? Number(value) : NaN;
+    return Number.isSafeInteger(minor) && /^[A-Z]{3}$/.test(currency)
+      ? money(minor, currency)
+      : "Nicht verfügbar";
+  };
+  const openFund = (deal: Deal) => {
+    setSelectedId(deal.id);
+    setDetailId(deal.id);
+    setError(null);
+  };
   return (
     <SafeAreaView style={styles.safe}>
       <StatusBar style="light" />
-      <ScrollView contentContainerStyle={styles.container}>
-        <View style={styles.commandBar}><Text style={styles.eyebrow}>VISION / ORBIT</Text><Text style={styles.commandStatus}>● SYSTEM AKTIV</Text></View>
-        <View style={styles.hero}><Text style={styles.heroBadge}>VISION SWARM · 6 SPEZIALISTEN</Text><Text style={styles.heading}>Finde das\nBesondere.</Text><Text style={styles.intro}>Dein Agententeam prüft Modellhinweise, Sammlerwert, Ersatzteile, Restaurierung und Risiken.</Text></View>
-        <View style={styles.safetyBanner}>
-          <Text style={styles.safetyTitle}>◈ DATENSTATUS · PROVIDER</Text>
-          <Text style={styles.muted}>Produktdaten und Analysen werden serverseitig über konfigurierte Provider verarbeitet.</Text>
+      <ScrollView key={detail ? `fund-${detail.id}` : tab} keyboardShouldPersistTaps="handled"
+        contentContainerStyle={styles.container}>
+        <View style={styles.brand}>
+          <Image source={require("./assets/cockpit-mark.jpg")} style={styles.mark} accessible={false} />
+          <Text style={styles.brandText}>Vision</Text>
         </View>
+        <Text style={styles.intro}>Produktbild-Analyse & Wiederverkaufs-Recherche</Text>
+        <Image source={require("./assets/cockpit-horizon.jpg")} style={styles.horizon}
+          resizeMode="stretch" accessible={false} />
+        {error && !detail && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
 
         {!signedIn ? (
-          <Panel>
-            <Text style={styles.panelTitle}>Kontrollzentrum öffnen</Text><Text style={styles.bodyText}>Melde dich an, um Produktkandidaten und laufende Analysen zu sehen.</Text>
-            <TextInput value={email} onChangeText={setEmail} placeholder="E-Mail" placeholderTextColor="#7183A3" autoCapitalize="none" keyboardType="email-address" style={styles.input} />
-            <TextInput value={password} onChangeText={setPassword} placeholder="Passwort" placeholderTextColor="#7183A3" secureTextEntry style={styles.input} />
-            <ActionButton title={busy ? "Anmeldung läuft …" : "Sicher anmelden"} onPress={() => void signIn()} disabled={busy} />
-            <Text style={styles.muted}>Zugangsdaten werden nur für den Login übertragen und nicht lokal gespeichert.</Text>
-          </Panel>
+          <>
+            <Text accessibilityRole="header" style={styles.heading}>Vision <Text style={styles.accent}>Cockpit</Text></Text>
+            <Panel>
+              <Text style={styles.panelTitle}>Anmelden</Text>
+              <Text style={styles.bodyText}>Öffne deine Produktfunde und die Berichte der sechs Spezialisten.</Text>
+              {!client && <Text style={styles.warning}>Kein API-Server für diesen Build konfiguriert.</Text>}
+              <TextInput value={email} onChangeText={setEmail} placeholder="E-Mail" accessibilityLabel="E-Mail"
+                placeholderTextColor="#A0AEC0" autoCapitalize="none" autoComplete="email" keyboardType="email-address" style={styles.input} />
+              <TextInput value={password} onChangeText={setPassword} placeholder="Passwort" accessibilityLabel="Passwort"
+                placeholderTextColor="#A0AEC0" secureTextEntry autoComplete="current-password" style={styles.input} />
+              <ActionButton title={busy ? "Anmeldung läuft …" : "Sicher anmelden"} onPress={() => void signIn()} disabled={busy || !client} />
+            </Panel>
+          </>
+        ) : detail ? (
+          <>
+            <Pressable accessibilityRole="button" onPress={() => {setDetailId(null); setError(null);}}
+              style={styles.touch}><Text style={styles.link}>Zurück zur Fundliste</Text></Pressable>
+            <Text accessibilityRole="header" style={styles.heading}>{detail.title}</Text>
+            <Panel>
+              <Text style={styles.muted}>{detail.simulated ? "Demo" : "Provider"} · {detail.reviewStatus}</Text>
+              <Text style={styles.bodyText}>Angebot: {displayPrice(detail.purchasePriceMinor, detail.currency)}</Text>
+              <Text style={styles.bodyText}>Gesamtkosten: {displayPrice(detail.totalCostCents, detail.currency)}</Text>
+              <Text style={styles.muted}>{detail.riskPassed ? "Regelprüfung bestanden" : "Risikoprüfung offen"}{detail.riskReasons.length ? ` · ${detail.riskReasons.join(", ")}` : ""}</Text>
+              <TextInput value={imageUrls[detail.id] ?? ""} onChangeText={(value) => setImageUrls((current) => ({ ...current, [detail.id]: value }))}
+                accessibilityLabel="HTTPS-Bildadresse des Produkts" placeholder="HTTPS-Bildadresse des Produkts"
+                placeholderTextColor="#A0AEC0" autoCapitalize="none" keyboardType="url" autoCorrect={false} style={styles.input} />
+              {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
+              <ActionButton title={busy ? "Bitte warten …" : "Analyse starten"} onPress={() => void startAnalysis(detail)}
+                disabled={busy || isPollableTaskStatus(tasks[detail.id]?.status ?? "")} />
+            </Panel>
+            {!!tasks[detail.id] && <TaskResult task={tasks[detail.id]!}
+              pollState={pollStates[detail.id]} onRetry={() => retryPolling(detail.id)} />}
+          </>
+        ) : tab === "account" ? (
+          <>
+            <Text accessibilityRole="header" style={styles.heading}>Konto</Text>
+            <Panel>
+              <Text style={styles.panelTitle}>Angemeldet</Text>
+              <Text style={styles.bodyText}>{email}</Text>
+              <ActionButton title="Abmelden" onPress={signOut} disabled={busy} />
+            </Panel>
+          </>
         ) : (
           <>
-            <View style={styles.overview}><View><Text style={styles.label}>PRODUKTKANDIDATEN</Text><Text style={styles.overviewValue}>{deals.length}</Text></View><View><Text style={styles.label}>ANALYSEN</Text><Text style={styles.overviewValue}>{Object.keys(tasks).length}</Text></View><View><Text style={styles.label}>AKTIV</Text><Text style={styles.overviewValue}>{Object.values(tasks).filter((task) => isPollableTaskStatus(task.status)).length}</Text></View></View>
+            <Text accessibilityRole="header" style={styles.heading}>{tab === "overview" ? <>Vision <Text style={styles.accent}>Cockpit</Text></> : "Funde"}</Text>
+            <Text style={styles.intro}>{tab === "overview" ? "Deine Funde auf einen Blick. Wähle einen Kandidaten für die Bildanalyse." : "Alle geladenen Produktkandidaten mit ihrem letzten Analysestatus."}</Text>
             <View style={styles.rowBetween}>
-              <Text style={styles.section}>Produktkandidaten</Text>
-              <Pressable onPress={() => void loadDeals()}><Text style={styles.link}>Aktualisieren</Text></Pressable>
+              <Text style={styles.section}>{deals.length} Funde · {active} aktiv</Text>
+              <Pressable accessibilityRole="button" style={styles.touch} onPress={() => void loadDeals()}><Text style={styles.link}>Aktualisieren</Text></Pressable>
             </View>
-            {deals.length === 0 ? <Panel><Text style={styles.bodyText}>Keine Produktkandidaten gefunden. Zuerst Produkte über eine angeschlossene Datenquelle erfassen.</Text></Panel> :
-              deals.map((deal) => (
-                <Panel key={deal.id}>
-                  <View style={styles.rowBetween}><Text style={[styles.itemTitle, styles.dealTitle]}>{deal.title}</Text><Text style={styles.dealBadge}>{deal.simulated ? "DEMO" : "PROVIDER"}</Text></View>
-                  <Text style={styles.muted}>{deal.reviewStatus} · {deal.currency}</Text>
-                  <Text style={styles.bodyText}>Angebotspreis: {money(Number(deal.purchasePriceMinor), deal.currency)}</Text>
-                  <Text style={styles.bodyText}>Gesamtkosten: {money(Number(deal.totalCostCents), deal.currency)}</Text>
-                  <Text style={styles.muted}>{deal.riskPassed ? "Regelprüfung bestanden" : "Risiko-Prüfung offen"} · {deal.riskReasons.join(", ")}</Text>
-                  <TextInput value={imageUrls[deal.id] ?? ""} onChangeText={(value) => setImageUrls((current) => ({ ...current, [deal.id]: value }))}
-                    placeholder="HTTPS-Bildadresse des Produkts" placeholderTextColor="#7183A3" autoCapitalize="none" style={styles.input} />
-                  <ActionButton title={busy ? "Bitte warten …" : "6 Spezialisten analysieren lassen"}
-                    onPress={() => void startAnalysis(deal)} disabled={busy || !deal.id} />
-                  {tasks[deal.id] && (
-                    <TaskResult
-                      task={tasks[deal.id]!}
-                      pollState={pollStates[deal.id]}
-                      onRetry={() => retryPolling(deal.id)}
-                    />
-                  )}
-                </Panel>
-              ))
-            }
-            <ActionButton title="Abmelden" onPress={signOut} />
+            {deals.length === 0 && <Panel><Text style={styles.bodyText}>Keine Produktkandidaten gefunden. Erfasse zuerst Produkte über eine angeschlossene Datenquelle.</Text></Panel>}
+            {(tab === "overview" ? deals.slice(0, 3) : deals).map((deal, index) => {
+              const chosen = deal.id === selected?.id;
+              const status = cockpitStatus(tasks[deal.id]?.status, pollStates[deal.id]);
+              return (
+                <Pressable key={deal.id} accessibilityRole="button" accessibilityState={{ selected: chosen }}
+                  accessibilityLabel={`${deal.title}, ${status.label}`}
+                  onPress={() => setSelectedId(deal.id)}
+                  style={({ pressed }) => [styles.fundRow, chosen && styles.fundSelected, pressed && styles.buttonMuted]}>
+                  <View style={styles.fundIndex} accessible={false}><Text style={styles.number}>{String(index + 1).padStart(2, "0")}</Text></View>
+                  <View style={styles.fundInfo}>
+                    <Text style={styles.itemTitle} numberOfLines={2}>{deal.title}</Text>
+                    <Text style={styles.muted} numberOfLines={2}>{deal.simulated ? "Demo" : "Provider"} · {displayPrice(deal.purchasePriceMinor, deal.currency)}</Text>
+                    <Text style={[styles.chip, tones[status.tone]]}>{status.label}</Text>
+                  </View>
+                </Pressable>
+              );
+            })}
+            {tab === "overview" && deals.length > 3 && <Pressable accessibilityRole="button" style={styles.touch} onPress={() => selectTab("finds")}><Text style={styles.link}>Alle Funde anzeigen</Text></Pressable>}
+            {!!selected && (tab === "finds" || deals.slice(0, 3).some((deal) => deal.id === selected.id)) &&
+              <ActionButton title={tasks[selected.id] ? "Analyse öffnen" : "Fund analysieren"} onPress={() => openFund(selected)} />}
           </>
         )}
-        {error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
-        <Text style={styles.footer}>Verkaufspreise werden nur bei ausreichend aktuellen, belegten Vergleichsverkäufen ausgewiesen. Ohne echte Marktdaten bleibt die Bewertung offen. Keine Echtheitszertifizierung oder Kaufempfehlung.</Text>
+        <Text style={styles.footer}>Verkaufspreise nur mit belastbaren Vergleichsdaten. Keine Echtheitszertifizierung oder Kaufempfehlung.</Text>
       </ScrollView>
+      {signedIn && (
+        <View accessibilityRole="tablist" style={styles.navigation}>
+          {tabs.map((item) => (
+            <Pressable key={item.id} accessibilityRole="tab" accessibilityState={{ selected: tab === item.id }}
+              style={[styles.navItem, tab === item.id && styles.navActive]} onPress={() => selectTab(item.id)}>
+              <Text style={[styles.navLabel, tab === item.id && styles.accent]}>{item.label}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
     </SafeAreaView>
   );
 }
 
+const tones = StyleSheet.create({
+  ready: { color: "#062A20", backgroundColor: "#6BF4BD" },
+  active: { color: "#302000", backgroundColor: "#FFD677" },
+  neutral: { color: "#E2ECFA", backgroundColor: "#30465A" },
+  warning: { color: "#FFE1E3", backgroundColor: "#612F41" },
+});
+
 const styles = StyleSheet.create({
-  commandBar: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 },
-  commandStatus: { color: "#55DEC9", fontSize: 10, fontWeight: "800", letterSpacing: 0.5 },
-  hero: { backgroundColor: "#10233A", borderColor: "#254462", borderWidth: 1, borderRadius: 24, padding: 23, gap: 11, overflow: "hidden" },
-  heroBadge: { alignSelf: "flex-start", color: "#63E2D1", backgroundColor: "#1A3F52", borderRadius: 18, overflow: "hidden", paddingHorizontal: 10, paddingVertical: 7, fontSize: 10, fontWeight: "900", letterSpacing: 0.8 },
-  overview: { flexDirection: "row", justifyContent: "space-between", backgroundColor: "#14243B", borderWidth: 1, borderColor: "#294263", borderRadius: 18, padding: 16 },
-  label: { color: "#8DA6C7", fontSize: 9, fontWeight: "800", letterSpacing: 0.8 },
-  overviewValue: { color: "#E9F7FF", fontSize: 26, fontWeight: "900", marginTop: 5 },
-  dealBadge: { color: "#65DDCE", backgroundColor: "#1C3E52", borderRadius: 12, overflow: "hidden", paddingHorizontal: 8, paddingVertical: 5, fontSize: 9, fontWeight: "800" },
-  dealTitle: { flex: 1 },
-  safe: { flex: 1, backgroundColor: "#080F20" },
-  container: { padding: 18, gap: 15, paddingBottom: 42 },
-  eyebrow: { color: "#91B9D8", fontSize: 10, letterSpacing: 2, fontWeight: "800" },
-  heading: { color: "#F3F6FF", fontSize: 32, lineHeight: 35, fontWeight: "900" },
-  intro: { color: "#AAB8D1", fontSize: 13, lineHeight: 20 },
-  safetyBanner: { backgroundColor: "#142535", borderColor: "#31536A", borderWidth: 1, borderRadius: 12, padding: 13, gap: 5 },
-  safetyTitle: { color: "#6DDFD1", fontSize: 12, fontWeight: "900" },
+  safe: { flex: 1, backgroundColor: "#071426" },
+  container: { padding: 18, gap: 12, paddingBottom: 24 },
+  brand: { flexDirection: "row", alignItems: "center", gap: 8 },
+  mark: { width: 48, height: 41 },
+  brandText: { color: "#F5FAFF", fontSize: 33, fontWeight: "900" },
+  horizon: { width: "100%", height: 39, borderRadius: 10 },
+  heading: { color: "#F3F8FF", fontSize: 34, fontWeight: "900" },
+  accent: { color: "#72F5C1" },
+  intro: { color: "#C2D3E5", fontSize: 15, lineHeight: 21 },
+  touch: { minHeight: 48, justifyContent: "center" },
+  fundRow: { flexDirection: "row", alignItems: "center", gap: 12, padding: 12, borderWidth: 1, borderColor: "#25445D", backgroundColor: "#0D2338", borderRadius: 16 },
+  fundSelected: { borderWidth: 2, borderColor: "#6BF4BD", padding: 11, backgroundColor: "#10313E", elevation: 3 },
+  fundIndex: { width: 52, height: 52, borderRadius: 12, backgroundColor: "#193A50", alignItems: "center", justifyContent: "center" },
+  number: { color: "#A5EAD4", fontSize: 18, fontWeight: "800", fontVariant: ["tabular-nums"] },
+  fundInfo: { flex: 1, gap: 4, alignItems: "flex-start" },
+  chip: { paddingHorizontal: 8, paddingVertical: 3, borderRadius: 12, overflow: "hidden", fontSize: 12, fontWeight: "800" },
+  navigation: { flexDirection: "row", backgroundColor: "#0C2035", borderTopColor: "#25445D", borderTopWidth: 1 },
+  navItem: { flex: 1, minHeight: 56, alignItems: "center", justifyContent: "center", padding: 5, borderBottomWidth: 3, borderBottomColor: "transparent" },
+  navActive: { borderBottomColor: "#6BF4BD" },
+  navLabel: { color: "#CEDBED", fontSize: 14, fontWeight: "700", textAlign: "center" },
   section: { color: "#E8EEFC", fontSize: 18, fontWeight: "800" },
   panel: { backgroundColor: "#14243B", borderColor: "#294263", borderWidth: 1, borderRadius: 18, padding: 16, gap: 10 },
   subPanel: { backgroundColor: "#0B1B2D", borderRadius: 10, padding: 10, gap: 4 },
   panelTitle: { color: "#F4F7FF", fontSize: 15, fontWeight: "800" },
   itemTitle: { color: "#EDF2FF", fontSize: 15, fontWeight: "800" },
-  bodyText: { color: "#B9C6DD", fontSize: 12, lineHeight: 18 },
-  muted: { color: "#8394B2", fontSize: 10, lineHeight: 15 },
+  bodyText: { color: "#C8D7E8", fontSize: 14, lineHeight: 20 },
+  muted: { color: "#A8BED4", fontSize: 13, lineHeight: 18 },
   input: { backgroundColor: "#0B1B2D", borderWidth: 1, borderColor: "#37536F", borderRadius: 9, padding: 12, color: "#F3F6FF", fontSize: 13 },
-  button: { backgroundColor: "#41D7C7", padding: 13, borderRadius: 10, alignItems: "center" },
+  button: { backgroundColor: "#6BF4BD", minHeight: 54, padding: 12, borderRadius: 15, alignItems: "center", justifyContent: "center" },
   buttonMuted: { opacity: 0.55 },
-  buttonText: { color: "#082334", fontWeight: "900", fontSize: 13 },
-  rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 },
+  buttonText: { color: "#082334", fontWeight: "900", fontSize: 17, textAlign: "center" },
+  rowBetween: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 },
   link: { color: "#91B7FF", fontSize: 12, fontWeight: "800" },
   status: { color: "#77DDCF", fontSize: 10, fontWeight: "800" },
   scoreRow: { flexDirection: "row", justifyContent: "space-around", paddingVertical: 8 },
